@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- Listings with a note look tidier. The zone sits in a fixed-width column, then a thin divider,
+  then the note, so all notes start at the same place. Zone names longer than the column are cut
+  with "…".
+
 ## 1.2.0
 
 - The location now has its own line under each Browse row: the coloured distance dot, then the

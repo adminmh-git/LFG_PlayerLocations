@@ -10,11 +10,12 @@
 --
 -- The dot is the host's dungeon-distance dot (portal icon when the player is
 -- already in or at the dungeon). The subzone is added only when Blizzard
--- reports one. Listings with a note keep it on that line, after the zone:
+-- reports one. Listings with a note share that line: the zone in a fixed-width
+-- column, a thin divider, then the note, so all notes start at the same x:
 --
 --   Jaina                                      58  [roles]
 --   Scholomance +2
---   ● Tanaris   [note] LF healer, fast run
+--   ● Tanaris              | [note] LF healer, fast run
 --
 -- A "Location" column heading sorts by distance to the dungeon: nearest
 -- first, farthest first, default order (same cycle as Level/Role). The
@@ -40,10 +41,13 @@ local unpack = unpack or table.unpack
 
 local SPACER_NOTE = " "    -- blank "note": gives a row the host's extra line
 local DOT_GAP = 5          -- space between dot and zone text
-local NOTE_GAP = 12        -- space between zone text and a real note
+local DIVIDER_GAP = 8      -- space on each side of the zone/note divider
+local DIVIDER_HEIGHT = 12
+local DIVIDER_COLOR = { 0.91, 0.77, 0.50, 0.45 }
+local COLUMN_REFERENCE = "Eastern Plaguelands"  -- zone column fits this; longer names get "..."
 local LEVEL_GAP = 8        -- the heading ends this far before the level column
 local MIN_WIDTH = 36       -- hide rather than show a few letters
-local NOTE_SHARE = 0.45    -- with a real note, the zone gets at most this much of the row
+local NOTE_SHARE = 0.45    -- with a real note, the zone column gets at most this much of the row
 local ZONE_COLOR = { 0.80, 0.76, 0.69 }
 local SUBZONE_HEX = "|cff9a9082"
 local FALLBACK_DOT = 8
@@ -149,44 +153,76 @@ local function ShiftNote(row, shift)
     loc.applying = false
 end
 
+-- Width of the zone column (dot + text) on rows with a note. Measured once in
+-- the real font, so it follows the client's font size.
+local columnTextWidth
+local function ZoneColumnWidth(text)
+    if not columnTextWidth then
+        text:SetText(COLUMN_REFERENCE)
+        local width = text:GetUnboundedStringWidth()
+        if type(width) == "number" and width > 0 then columnTextWidth = math.ceil(width) + 1 end
+    end
+    return (columnTextWidth or 120) + FALLBACK_DOT + DOT_GAP
+end
+
+local function HideLine(row)
+    local loc = row.lfgPlayerLocation
+    loc.text:Hide()
+    loc.dot:Hide()
+    loc.divider:Hide()
+    ShiftNote(row, 0)
+end
+
 local function Layout(row)
     local loc = row.lfgPlayerLocation
-    local text, dot = loc.text, loc.dot
+    local text, dot, divider = loc.text, loc.dot, loc.divider
     -- Only draw when the host actually gave this row its extra line (it does
     -- for any row with a note, including our blank one).
-    local hasLine = row.noteText ~= nil and loc.lineY ~= nil
-    if not loc.zone or not hasLine then
-        text:Hide()
-        dot:Hide()
-        ShiftNote(row, 0)
+    if not loc.zone or row.noteText == nil or loc.lineY == nil then
+        HideLine(row)
         return
     end
     local realNote = row.noteText ~= SPACER_NOTE
-    text:SetText(realNote and loc.zone or loc.full)
-    local width = math.ceil(text:GetUnboundedStringWidth() or 0) + 1
     local left = loc.iconX or 8
     local rowWidth = row:GetWidth() or 0
-    if rowWidth > 0 then
-        local available = rowWidth - left - 8 - loc.dotWidth
-        if realNote then available = math.min(available, math.floor(rowWidth * NOTE_SHARE)) end
+    -- Space for dot + zone: a fixed column next to a real note, else the line.
+    local columnWidth
+    if realNote then
+        columnWidth = ZoneColumnWidth(text)
+        if rowWidth > 0 then columnWidth = math.min(columnWidth, math.floor(rowWidth * NOTE_SHARE)) end
+    elseif rowWidth > 0 then
+        columnWidth = rowWidth - left - 8
+    end
+    text:SetText(realNote and loc.zone or loc.full)
+    local width = math.ceil(text:GetUnboundedStringWidth() or 0) + 1
+    if columnWidth then
+        local available = columnWidth - loc.dotWidth
         if available < MIN_WIDTH then
-            text:Hide()
-            dot:Hide()
-            ShiftNote(row, 0)
+            HideLine(row)
             return
         end
         width = math.min(width, math.floor(available))
     end
     local lineHeight = row.noteLine:GetHeight()
     if type(lineHeight) ~= "number" or lineHeight <= 0 then lineHeight = FALLBACK_LINE_HEIGHT end
+    local centerY = loc.lineY - lineHeight / 2
     text:ClearAllPoints()
-    text:SetPoint("LEFT", row, "TOPLEFT", left + loc.dotWidth, loc.lineY - lineHeight / 2)
+    text:SetPoint("LEFT", row, "TOPLEFT", left + loc.dotWidth, centerY)
     text:SetWidth(width)  -- longer labels get cut with "..." by the client
     text:Show()
     dot:ClearAllPoints()
     dot:SetPoint("RIGHT", text, "LEFT", -DOT_GAP, 0)
     dot:SetShown(loc.dotWidth > 0)
-    ShiftNote(row, realNote and (loc.dotWidth + width + NOTE_GAP) or 0)
+    if realNote then
+        local dividerX = left + columnWidth + DIVIDER_GAP
+        divider:ClearAllPoints()
+        divider:SetPoint("LEFT", row, "TOPLEFT", dividerX, centerY)
+        divider:Show()
+        ShiftNote(row, dividerX + 1 + DIVIDER_GAP - left)
+    else
+        divider:Hide()
+        ShiftNote(row, 0)
+    end
 end
 
 local function Update(row)
@@ -214,6 +250,7 @@ local function Hide(row)
     loc.zone, loc.full = nil, nil
     loc.text:Hide()
     loc.dot:Hide()
+    loc.divider:Hide()
     loc.applying = false
     pcall(ShiftNote, row, 0)
 end
@@ -258,7 +295,11 @@ local function Attach(row)
     local dot = row:CreateTexture(nil, "ARTWORK")
     dot:SetSize(FALLBACK_DOT, FALLBACK_DOT)
     dot:Hide()
-    row.lfgPlayerLocation = { text = text, dot = dot, dotWidth = 0 }
+    local divider = row:CreateTexture(nil, "ARTWORK")
+    divider:SetSize(1, DIVIDER_HEIGHT)
+    divider:SetColorTexture(DIVIDER_COLOR[1], DIVIDER_COLOR[2], DIVIDER_COLOR[3], DIVIDER_COLOR[4])
+    divider:Hide()
+    row.lfgPlayerLocation = { text = text, dot = dot, divider = divider, dotWidth = 0 }
 
     -- The host fills a row (row.entry, note, then the activity text), places
     -- the note line in its row layout, and resizes rows with the window.

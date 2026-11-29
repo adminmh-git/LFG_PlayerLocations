@@ -14,7 +14,7 @@ Stratholme
 
 Jaina                                          58  [roles]
 Scholomance +2
-● Tanaris   [note] LF healer, fast run
+● Tanaris              │ [note] LF healer, fast run
 ```
 
 - **Extra line:** shows the zone, with the same coloured dot as the add-on's hover tooltip:
@@ -25,8 +25,10 @@ Scholomance +2
   - red: other continent
   - grey: unknown (e.g. quest or zone listings)
 - **Subzone:** added after the zone when Blizzard reports one.
-- **Listings with a note:** they keep the note on that line, after the zone. LFG - How It Should Be
-  gives each row at most one extra line, so the zone and the note have to share it.
+- **Listings with a note:** the zone and the note share that line. The zone sits in a fixed-width
+  column, then a thin divider, then the note, so all notes start at the same place. Zone names
+  longer than the column are cut with "…". LFG - How It Should Be gives each row at most one
+  extra line, so the zone and the note cannot each have their own.
 - **"Location" heading:** sorts the Groups and Solo Players lists by distance to the dungeon.
   - 1st click: nearest first
   - 2nd click: farthest first

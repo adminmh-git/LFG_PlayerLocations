@@ -63,6 +63,7 @@ function Texture:SetTexture(f) self.file, self.atlas = f, nil end
 function Texture:SetVertexColor(r, g, b) self.color = { r, g, b } end
 function Texture:SetAllPoints() end
 function Texture:SetTexCoord(a, b, c, d) self.coord = { a, b, c, d } end
+function Texture:SetColorTexture(r, g, b, a) self.colorTexture = { r, g, b, a } end
 
 local Frame = setmetatable({}, { __index = Region })
 function Frame:CreateFontString() local f = new(FontString); f.parent = self; f.shown = true; return f end
@@ -221,9 +222,11 @@ function Show(label, row)
   local _, _, _, tx, ty = loc.text:GetPoint(1)
   local icon = row.noteIcon:PointByName("TOPLEFT")
   local line = row.noteLine:PointByName("TOPLEFT")
-  print(string.format("%-18s h=%-3s zone=%-58s shown=%-5s at=(%s,%s) w=%-4s dot=%-5s %-10s | noteIcon %-5s x=%s  noteLine %-5s x=%s text=%q",
+  local _, _, _, dx = loc.divider:GetPoint(1)
+  print(string.format("%-18s h=%-3s zone=%-58s shown=%-5s at=(%s,%s) w=%-4s dot=%-5s %-10s | divider %-5s x=%-4s | noteIcon %-5s x=%-4s noteLine %-5s x=%-4s text=%q",
     label, tostring(row.height), string.format("%q", tostring(loc.text.text)), tostring(loc.text.shown), tostring(tx), tostring(ty),
     tostring(loc.text.width), tostring(loc.dot.shown), tostring(loc.dot.atlas or loc.dot.file),
+    tostring(loc.divider.shown), tostring(dx),
     tostring(row.noteIcon.shown), tostring(icon and icon[4]), tostring(row.noteLine.shown), tostring(line and line[4]), tostring(row.noteLine.text)))
 end
 function Load() assert(load(ADDON_SRC, "=LFG_PlayerLocations"))("LFG_PlayerLocations", {}) end
@@ -252,26 +255,39 @@ assert(tx == 8 + 13 and ty == -42.5 - 7.5, "zone line sits on the note line, aft
 assert(drawer:UpdateListing(e1) == "ok" and drawer.noteCard == nil, "details got a blank note")
 assert(LFGEnhanced.Filters.GetListingNote(e1) == " ", "rows get the blank note")
 
--- 2) location + real note: zone first (no subzone), note shifted right
+-- 2) location + real note: zone column (no subzone) | divider | note
+-- column = "Eastern Plaguelands" (19 chars * 6 + 1 = 115) + dot 8 + gap 5 = 128
+local divider = row.lfgPlayerLocation.divider
 local e2 = { name = "Jaina", areaName = "Light's Hope Chapel", comment = "LF healer, fast run", activity = "Scholomance +2" }
 Fill(e2)
 Show("zone + real note", row)
 assert(row.height == 64 and Z().text == "Eastern Plaguelands")
 assert(row.noteIcon.shown and row.noteLine.text == "LF healer, fast run")
-local shift = row.lfgPlayerLocation.dotWidth + Z().width + 12
-assert(row.noteIcon:PointByName("TOPLEFT")[4] == 8 + shift and row.noteLine:PointByName("TOPLEFT")[4] == 28 + shift, "note must move right of the zone")
+assert(divider.shown and divider:GetPoint(1) and select(4, divider:GetPoint(1)) == 8 + 128 + 8, "divider after the zone column")
+assert(row.noteIcon:PointByName("TOPLEFT")[4] == 144 + 1 + 8 and row.noteLine:PointByName("TOPLEFT")[4] == 28 + 145, "note starts after the divider")
 assert(row.noteLine:PointByName("TOPRIGHT")[4] == -8, "note keeps its right edge")
 assert(drawer:UpdateListing(e2) and drawer.noteCard == "LF healer, fast run", "details keep the real note")
 
+-- a short zone: the note still starts at the same x (aligned notes)
+Fill({ name = "Garrosh", areaName = "Tanaris", comment = "need tank", activity = "ZF" })
+Show("short zone + note", row)
+assert(Z().text == "Tanaris" and row.noteIcon:PointByName("TOPLEFT")[4] == 153 and select(4, divider:GetPoint(1)) == 144)
+-- a zone longer than the column is cut, the note does not move
+Fill({ name = "Cairne", areaName = "Stonetalon Mountains", comment = "lfm", activity = "WC" })
+Show("long zone + note", row)
+assert(Z().width == 115 and row.noteIcon:PointByName("TOPLEFT")[4] == 153)
+
 -- host re-layout (window resize) keeps the shift
+Fill(e2)
 LayoutRow(row, 573, e2)
 Show("resize keeps shift", row)
-assert(row.noteLine:PointByName("TOPLEFT")[4] == 28 + shift)
+assert(row.noteLine:PointByName("TOPLEFT")[4] == 173 and divider.shown)
 
--- 3) back to a row without note: note position reset
+-- 3) back to a row without note: note position reset, no divider
 Fill({ name = "Rexxar", areaName = "Tanaris", activity = "Zul'Farrak" })
 Show("zone only", row)
 assert(Z().text == "Tanaris" and row.noteLine:PointByName("TOPLEFT")[4] == 28 and row.noteIcon:PointByName("TOPLEFT")[4] == 8)
+assert(not divider.shown)
 
 -- 4) no location, no note: no extra line, nothing drawn
 Fill({ name = "Nobody", activity = "X" })
@@ -295,10 +311,10 @@ assert(Z().text == "Orgrimmar")
 Fill({ name = "Gone", areaName = "Orgrimmar", isDelisted = true, activity = "X" })
 assert(row.height == 46 and not Z().shown)
 
--- 8) too narrow: hidden, note not shifted
+-- 8) too narrow: hidden, note not shifted, no divider
 Fill(e2, 70)
 Show("too narrow", row)
-assert(not Z().shown and row.noteLine:PointByName("TOPLEFT")[4] == 28)
+assert(not Z().shown and row.noteLine:PointByName("TOPLEFT")[4] == 28 and not divider.shown)
 
 -- 9) proximity provider throws: zone without dot
 LFGEnhanced.ProximityMode = "error"
