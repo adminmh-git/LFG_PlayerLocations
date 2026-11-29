@@ -1,15 +1,20 @@
 -- LFG - Player Locations
 --
 -- Companion for "LFG - How It Should Be" (by Always Fourth). Shows where a
--- listed player (or a group's leader) is right now, directly in the Browse
--- rows instead of only in the hover tooltip:
+-- listed player (or a group's leader) is right now, on an extra line under the
+-- Browse row, instead of only in the hover tooltip:
 --
---   Thrall                    Light's Hope Chapel    60  [roles]
---   Stratholme              ● Eastern Plaguelands
+--   Thrall                                     60  [roles]
+--   Stratholme
+--   ● Eastern Plaguelands · Light's Hope Chapel
 --
--- Line 2: the zone, with the host's coloured dungeon-distance dot (or its
--- portal icon when the player is already in/at the dungeon).
--- Line 1: the subzone, only when Blizzard reports one.
+-- The dot is the host's dungeon-distance dot (portal icon when the player is
+-- already in or at the dungeon). The subzone is added only when Blizzard
+-- reports one. Listings with a note keep it on that line, after the zone:
+--
+--   Jaina                                      58  [roles]
+--   Scholomance +2
+--   ● Tanaris   [note] LF healer, fast run
 --
 -- A "Location" column heading sorts by distance to the dungeon: nearest
 -- first, farthest first, default order (same cycle as Level/Role). The
@@ -17,24 +22,32 @@
 -- adds the heading and stores the choice in the host's per-character sort
 -- settings, so it is remembered.
 --
--- The host addon is never modified. This file hooks the host's row factory at
--- runtime, so host updates keep working as long as its internal names stay the
--- same. If they change, rows simply stay as they are (one chat note at most);
--- the host's hover tooltip keeps working either way.
+-- The host addon is never modified. Everything is hooked at runtime:
+-- * Row height: the host adds one extra line to rows that have a note
+--   (Filters.GetListingNote). For listings with a location but no note this
+--   addon reports a blank note, which gives the row its extra line, and hides
+--   the host's note icon again. The details panel always sees the real note.
+-- * Rows: LFGEnhanced.CreateRoleBadge catches new rows.
+-- * Heading: LFGEnhanced.CreateListingPane -> options.createSortButtons.
+-- If a future host version renames these, the addon stays out of the way (one
+-- chat note at most); the host's hover tooltip keeps working either way.
 --
 -- No extra server traffic: the zone comes with every Group Finder search
 -- result. No /who lookups are made.
 
 local HOST_NAME = "LFG - How It Should Be"
+local unpack = unpack or table.unpack
 
-local TEXT_GAP = 14   -- minimum space between the host's text and ours
-local DOT_GAP = 5     -- space between dot and zone text
-local ICON_GAP = 4    -- host's gap between the name and its icons
-local LEVEL_GAP = 8   -- keep clear of the level column
-local MIN_WIDTH = 36  -- hide rather than show a few letters
+local SPACER_NOTE = " "    -- blank "note": gives a row the host's extra line
+local DOT_GAP = 5          -- space between dot and zone text
+local NOTE_GAP = 12        -- space between zone text and a real note
+local LEVEL_GAP = 8        -- the heading ends this far before the level column
+local MIN_WIDTH = 36       -- hide rather than show a few letters
+local NOTE_SHARE = 0.45    -- with a real note, the zone gets at most this much of the row
 local ZONE_COLOR = { 0.80, 0.76, 0.69 }
-local SUBZONE_COLOR = { 0.66, 0.62, 0.55 }
+local SUBZONE_HEX = "|cff9a9082"
 local FALLBACK_DOT = 8
+local FALLBACK_LINE_HEIGHT = 15
 local FALLBACK_COLORS = {
     near = { 0.30, 0.90, 0.40 },
     nearby = { 1, 0.78, 0.18 },
@@ -46,6 +59,8 @@ local FALLBACK_COLORS = {
 local host
 local installed = false
 local reportedError = false
+local detailsWrapped = false
+local inDetails = false
 
 -- Forever can hide Group Finder values while chat messaging is locked down
 -- (same check the host uses before touching a value).
@@ -120,85 +135,75 @@ local function SetDot(dot, proximity)
     return FALLBACK_DOT + DOT_GAP
 end
 
--- X offset of a cell the host placed with SetPoint("TOPLEFT", x, y) on the row.
-local function CellX(row, cell)
-    local point, relativeTo, _, x = cell:GetPoint(1)
-    if point == "TOPLEFT" and relativeTo == row and type(x) == "number" then return x end
-end
+---------------------------------------------------------------------------
+-- Rows
+---------------------------------------------------------------------------
 
--- Puts text right-aligned so that it ends `rightX` px after the anchor's left
--- edge and uses at most `available` px. Returns false when it does not fit.
-local function Place(fontString, label, anchor, rightX, available)
-    if not label or available < MIN_WIDTH then
-        fontString:Hide()
-        return false
-    end
-    fontString:SetText(label)
-    local width = fontString:GetUnboundedStringWidth() or 0
-    fontString:ClearAllPoints()
-    fontString:SetPoint("RIGHT", anchor, "LEFT", rightX, 0)
-    -- Longer labels get cut with "..." by the client.
-    fontString:SetWidth(math.min(math.ceil(width) + 1, math.floor(available)))
-    fontString:Show()
-    return true
-end
-
-local function NameIconsWidth(row)
-    local width = 0
-    for _, icon in ipairs({ row.nameClassIcon, row.newPlayerFriendlyIcon }) do
-        if type(icon) == "table" and type(icon.IsShown) == "function" and icon:IsShown() then
-            width = width + ICON_GAP + (icon:GetWidth() or 0)
-        end
-    end
-    return width
+-- Moves the host's note icon and note text right by `shift` px (0 = where the
+-- host put them). Uses the positions the host last gave them.
+local function ShiftNote(row, shift)
+    local loc = row.lfgPlayerLocation
+    loc.applying = true
+    if loc.iconX then row.noteIcon:SetPoint("TOPLEFT", row, "TOPLEFT", loc.iconX + shift, loc.iconY) end
+    if loc.lineX then row.noteLine:SetPoint("TOPLEFT", row, "TOPLEFT", loc.lineX + shift, loc.lineY) end
+    loc.applying = false
 end
 
 local function Layout(row)
     local loc = row.lfgPlayerLocation
-    local activity, name = row.activity, row.name
-    if not loc.zone then
-        loc.zoneText:Hide()
-        loc.subText:Hide()
-        loc.dot:Hide()
+    local text, dot = loc.text, loc.dot
+    -- Only draw when the host actually gave this row its extra line (it does
+    -- for any row with a note, including our blank one).
+    local hasLine = row.noteText ~= nil and loc.lineY ~= nil
+    if not loc.zone or not hasLine then
+        text:Hide()
+        dot:Hide()
+        ShiftNote(row, 0)
         return
     end
-
-    -- Both lines end at the same x: where the activity cell ends, or before
-    -- the level column when that comes first.
-    local activityX = CellX(row, activity)
-    local right = activity:GetWidth() or 0
-    local levelX = Readable(row.layoutLevelX, "number")
-    if activityX and levelX then right = math.min(right, levelX - LEVEL_GAP - activityX) end
-
-    -- Line 2: dot + zone, after the activity text.
-    local used = math.ceil(activity:GetUnboundedStringWidth() or 0)
-    if Place(loc.zoneText, loc.zone, activity, right, right - used - TEXT_GAP - loc.dotWidth) then
-        loc.dot:ClearAllPoints()
-        loc.dot:SetPoint("RIGHT", loc.zoneText, "LEFT", -DOT_GAP, 0)
-        loc.dot:SetShown(loc.dotWidth > 0)
-    else
-        loc.dot:Hide()
+    local realNote = row.noteText ~= SPACER_NOTE
+    text:SetText(realNote and loc.zone or loc.full)
+    local width = math.ceil(text:GetUnboundedStringWidth() or 0) + 1
+    local left = loc.iconX or 8
+    local rowWidth = row:GetWidth() or 0
+    if rowWidth > 0 then
+        local available = rowWidth - left - 8 - loc.dotWidth
+        if realNote then available = math.min(available, math.floor(rowWidth * NOTE_SHARE)) end
+        if available < MIN_WIDTH then
+            text:Hide()
+            dot:Hide()
+            ShiftNote(row, 0)
+            return
+        end
+        width = math.min(width, math.floor(available))
     end
-
-    -- Line 1: subzone, after the name and its icons.
-    local nameX = type(name) == "table" and type(name.GetUnboundedStringWidth) == "function" and CellX(row, name)
-    if loc.subzone and activityX and nameX then
-        local nameRight = right + activityX - nameX
-        local nameUsed = math.ceil(name:GetUnboundedStringWidth() or 0) + NameIconsWidth(row)
-        Place(loc.subText, loc.subzone, name, nameRight, nameRight - nameUsed - TEXT_GAP)
-    else
-        loc.subText:Hide()
-    end
+    local lineHeight = row.noteLine:GetHeight()
+    if type(lineHeight) ~= "number" or lineHeight <= 0 then lineHeight = FALLBACK_LINE_HEIGHT end
+    text:ClearAllPoints()
+    text:SetPoint("LEFT", row, "TOPLEFT", left + loc.dotWidth, loc.lineY - lineHeight / 2)
+    text:SetWidth(width)  -- longer labels get cut with "..." by the client
+    text:Show()
+    dot:ClearAllPoints()
+    dot:SetPoint("RIGHT", text, "LEFT", -DOT_GAP, 0)
+    dot:SetShown(loc.dotWidth > 0)
+    ShiftNote(row, realNote and (loc.dotWidth + width + NOTE_GAP) or 0)
 end
 
 local function Update(row)
     local loc = row.lfgPlayerLocation
-    loc.zone, loc.subzone, loc.dotWidth = nil, nil, 0
+    -- The host shows its note icon for any note, including our blank one.
+    if row.noteText == SPACER_NOTE then
+        row.noteIcon:Hide()
+        row.noteLine:Hide()
+    end
+    loc.zone, loc.full, loc.dotWidth = nil, nil, 0
     local entry = Readable(row.entry, "table")
     local area = entry and GetArea(entry)
     if area then
         local proximity = GetProximity(entry, area)
-        loc.zone, loc.subzone = Labels(area, proximity)
+        local zone, subzone = Labels(area, proximity)
+        loc.zone = zone
+        loc.full = subzone and (zone .. " " .. SUBZONE_HEX .. "· " .. subzone .. "|r") or zone
         loc.dotWidth = SetDot(loc.dot, proximity)
     end
     Layout(row)
@@ -206,10 +211,11 @@ end
 
 local function Hide(row)
     local loc = row.lfgPlayerLocation
-    loc.zone, loc.subzone = nil, nil
-    loc.zoneText:Hide()
-    loc.subText:Hide()
+    loc.zone, loc.full = nil, nil
+    loc.text:Hide()
     loc.dot:Hide()
+    loc.applying = false
+    pcall(ShiftNote, row, 0)
 end
 
 local function Safe(fn, row)
@@ -220,49 +226,101 @@ local function Safe(fn, row)
     end
 end
 
-local function MakeText(row, font, color)
-    local text = row:CreateFontString(nil, "ARTWORK")
-    text:SetFontObject(font or GameFontHighlightSmall)
-    text:SetJustifyH("RIGHT")
-    text:SetJustifyV("MIDDLE")
-    text:SetWordWrap(false)
-    text:SetMaxLines(1)
-    text:SetTextColor(color[1], color[2], color[3])
-    text:Hide()
-    return text
-end
-
-local function HookShown(region, row)
-    if type(region) == "table" and type(region.SetShown) == "function" then
-        hooksecurefunc(region, "SetShown", function() Safe(Layout, row) end)
+-- Remembers where the host puts its note icon/text (TOPLEFT x, y on the row).
+local function NotePointHook(row, key)
+    return function(_, point, a, b, c, d)
+        local loc = row.lfgPlayerLocation
+        if loc.applying or point ~= "TOPLEFT" then return end
+        local x, y
+        if type(a) == "number" then x, y = a, b else x, y = c, d end
+        if type(x) ~= "number" or type(y) ~= "number" then return end
+        loc[key .. "X"], loc[key .. "Y"] = x, y
+        Safe(Layout, row)
     end
 end
 
 local function Attach(row)
     -- Browse rows only; the whisper list has its own layout.
     if row.lfgPlayerLocation or row.isWhisper ~= false then return end
-    local activity = row.activity
+    local activity, noteIcon, noteLine = row.activity, row.noteIcon, row.noteLine
     if type(activity) ~= "table" or type(activity.SetText) ~= "function"
-        or type(activity.GetUnboundedStringWidth) ~= "function" then return end
+        or type(noteIcon) ~= "table" or type(noteIcon.SetPoint) ~= "function"
+        or type(noteLine) ~= "table" or type(noteLine.GetUnboundedStringWidth) ~= "function" then return end
 
-    local font = activity:GetFontObject()
+    local text = row:CreateFontString(nil, "ARTWORK")
+    text:SetFontObject(activity:GetFontObject() or GameFontHighlightSmall)
+    text:SetJustifyH("LEFT")
+    text:SetJustifyV("MIDDLE")
+    text:SetWordWrap(false)
+    text:SetMaxLines(1)
+    text:SetTextColor(ZONE_COLOR[1], ZONE_COLOR[2], ZONE_COLOR[3])
+    text:Hide()
     local dot = row:CreateTexture(nil, "ARTWORK")
     dot:SetSize(FALLBACK_DOT, FALLBACK_DOT)
     dot:Hide()
-    row.lfgPlayerLocation = {
-        zoneText = MakeText(row, font, ZONE_COLOR),
-        subText = MakeText(row, font, SUBZONE_COLOR),
-        dot = dot,
-        dotWidth = 0,
-    }
+    row.lfgPlayerLocation = { text = text, dot = dot, dotWidth = 0 }
 
-    -- The host sets row.entry before the activity text, re-places the
-    -- activity cell (SetWidth) on every resize and toggles the icons next to
-    -- the name (SetShown) after filling a row.
+    -- The host fills a row (row.entry, note, then the activity text), places
+    -- the note line in its row layout, and resizes rows with the window.
     hooksecurefunc(activity, "SetText", function() Safe(Update, row) end)
-    hooksecurefunc(activity, "SetWidth", function() Safe(Layout, row) end)
-    HookShown(row.nameClassIcon, row)
-    HookShown(row.newPlayerFriendlyIcon, row)
+    hooksecurefunc(noteIcon, "SetPoint", NotePointHook(row, "icon"))
+    hooksecurefunc(noteLine, "SetPoint", NotePointHook(row, "line"))
+    row:HookScript("OnSizeChanged", function() Safe(Layout, row) end)
+end
+
+-- Every Browse row creates its role badges right after its name, level,
+-- activity and note cells, so the badge factory is where new rows are caught.
+local function OnRoleBadge(parent)
+    local ok, err = pcall(function()
+        local row = type(parent) == "table" and type(parent.GetParent) == "function" and parent:GetParent()
+        if type(row) == "table" and row.roleBar == parent then Attach(row) end
+    end)
+    if not ok then ReportError(err) end
+end
+
+---------------------------------------------------------------------------
+-- Extra line: blank note for listings with a location
+---------------------------------------------------------------------------
+
+-- The details panel shows any note it gets as a note card, so it must only
+-- ever see real notes: flag its update while it runs.
+local function WrapDetails()
+    local original = host.CreateListingDetails
+    if type(original) ~= "function" then return end
+    host.CreateListingDetails = function(...)
+        local drawer = original(...)
+        local ok, err = pcall(function()
+            local update = drawer.UpdateListing
+            if type(update) ~= "function" then return end
+            drawer.UpdateListing = function(self, ...)
+                local previous = inDetails
+                inDetails = true
+                local results = { pcall(update, self, ...) }
+                inDetails = previous
+                if not results[1] then error(results[2], 0) end
+                return unpack(results, 2)
+            end
+        end)
+        if not ok then ReportError(err) end
+        return drawer
+    end
+    detailsWrapped = true
+end
+
+local function WrapNotes()
+    local filters = Readable(host.Filters, "table")
+    local original = filters and filters.GetListingNote
+    if type(original) ~= "function" then return end
+    filters.GetListingNote = function(entry, ...)
+        local note = original(entry, ...)
+        if note ~= nil or inDetails then return note end
+        local ok, area = pcall(function()
+            local listing = Readable(entry, "table")
+            return listing and Readable(listing.isWhisper, "boolean") ~= true and GetArea(listing) or nil
+        end)
+        if ok and area then return SPACER_NOTE end
+        return note
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -360,8 +418,8 @@ local function AddSortButton(header, hostButtons, kind)
         GameTooltip:Hide()
     end)
 
-    -- Same right edge as the location column in the rows: just before the
-    -- level column, which the host places with SetPoint("TOPLEFT", x, y).
+    -- Sits just before the level column, which the host places with
+    -- SetPoint("TOPLEFT", x, y).
     hooksecurefunc(level, "SetPoint", function(_, point, x, y)
         if point ~= "TOPLEFT" or type(x) ~= "number" or type(y) ~= "number" then return end
         button:ClearAllPoints()
@@ -408,16 +466,6 @@ end
 -- Install
 ---------------------------------------------------------------------------
 
--- Every Browse row creates its role badges right after its name, level and
--- activity cells, so the badge factory is where new rows can be caught.
-local function OnRoleBadge(parent)
-    local ok, err = pcall(function()
-        local row = type(parent) == "table" and type(parent.GetParent) == "function" and parent:GetParent()
-        if type(row) == "table" and row.roleBar == parent then Attach(row) end
-    end)
-    if not ok then ReportError(err) end
-end
-
 local function Install()
     if installed then return true end
     host = Readable(LFGEnhanced, "table")
@@ -425,11 +473,15 @@ local function Install()
     installed = true
     hooksecurefunc(host, "CreateRoleBadge", OnRoleBadge)
     WrapListingPanes()
+    WrapDetails()
+    -- Without the details guard a blank note would show up as an empty note
+    -- card there, so the extra line is only used when the guard is in place.
+    if detailsWrapped then WrapNotes() end
     return true
 end
 
 -- Normally the host loads first (OptionalDeps). If not, hook as soon as it has
--- loaded; its Browse rows are only built at login or later.
+-- loaded; its Browse panel is only built at login or later.
 if not Install() then
     local events = CreateFrame("Frame")
     events:RegisterEvent("ADDON_LOADED")

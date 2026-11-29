@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+- The location now has its own line under each Browse row: the coloured distance dot, then the
+  zone, then the subzone when one is reported. The name and activity lines look like the
+  original again.
+- Listings with a note keep the note on that line, after the zone.
+- The details panel still shows only real notes.
+
 ## 1.1.0
 
 - New "Location" column heading in the Groups and Solo Players lists sorts by distance to the
