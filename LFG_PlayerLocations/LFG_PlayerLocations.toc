@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: LFG - Player Locations
+## Category: Group Finder
+## Notes: Shows each player's current zone (and subzone) with the dungeon-distance dot right in the "LFG - How It Should Be" Browse list, plus a Location heading to sort nearest first. Requires LFG - How It Should Be.
+## Author: adminmh-git
+## Version: 1.1.0
+## OptionalDeps: LFG - How It Should Be
+## IconTexture: Interface\Icons\INV_Misc_Map_01
+
+LFG_PlayerLocations.lua
