@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- New location filter: a small button left of the "Location" heading shows only players and
+  groups near the dungeon. Choose up to 3 zones away, same zone as the dungeon, or in the dungeon
+  or at its entrance. Players and groups with an unknown distance are hidden while it is on.
+- One setting covers Groups and Solo Players and is remembered per character. While it is on,
+  the button has a gold border and the listing count names the filter. Right-click the button
+  or use "Clear filters" to turn it off.
+- Needs a full game restart after updating (new saved setting).
+
 ## 1.3.0
 
 - Listings with a note look tidier. The zone sits in a fixed-width column, then a thin divider,

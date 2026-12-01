@@ -7,7 +7,7 @@ It shows where each listed player, or a group's leader, is right now, on an extr
 row of the Browse list. You no longer have to hover over every row:
 
 ```
-Groups                          Location ^  Level  Role
+Groups                      [●] Location ^  Level  Role
 Thrall                                         60  [roles]
 Stratholme
 ● Eastern Plaguelands · Light's Hope Chapel
@@ -36,6 +36,17 @@ Scholomance +2
 
   Unknown locations stay at the bottom. Your choice is remembered per character, like the
   Level and Role sorting.
+- **Location filter** (the small button left of "Location"): shows only players and groups that
+  are close to the dungeon and hides everyone else.
+  - All locations (default)
+  - Up to 3 zones away: yellow or green dot, or the portal icon
+  - Same zone as dungeon: green dot or the portal icon
+  - In dungeon or at entrance: portal icon only
+
+  Players and groups with an unknown distance are hidden while the filter is on. One setting
+  covers both lists and is remembered per character. While the filter is on, the button has a gold
+  border and the listing count at the bottom says so (e.g. "12 listings · Same zone only").
+  Right-click the button or use "Clear filters" to show everyone again.
 - **Groups** show their leader's location. The other members' locations are still only available
   through "Check Locations" in the details panel, which does a /who lookup.
 

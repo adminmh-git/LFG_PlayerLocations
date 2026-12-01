@@ -23,6 +23,11 @@
 -- adds the heading and stores the choice in the host's per-character sort
 -- settings, so it is remembered.
 --
+-- A small filter button left of that heading hides listings that are too far
+-- from the dungeon: show all, up to 3 zones away, same zone, or at the dungeon.
+-- One setting for both lists, saved per character. The footer's listing count
+-- names the active filter, and "Clear filters" also resets it.
+--
 -- The host addon is never modified. Everything is hooked at runtime:
 -- * Row height: the host adds one extra line to rows that have a note
 --   (Filters.GetListingNote). For listings with a location but no note this
@@ -30,12 +35,14 @@
 --   the host's note icon again. The details panel always sees the real note.
 -- * Rows: LFGEnhanced.CreateRoleBadge catches new rows.
 -- * Heading: LFGEnhanced.CreateListingPane -> options.createSortButtons.
+-- * Filter: LFGEnhanced.Filters.Matches, the host's own listing filter.
 -- If a future host version renames these, the addon stays out of the way (one
 -- chat note at most); the host's hover tooltip keeps working either way.
 --
 -- No extra server traffic: the zone comes with every Group Finder search
 -- result. No /who lookups are made.
 
+local ADDON_NAME = (...) or "LFG_PlayerLocations"
 local HOST_NAME = "LFG - How It Should Be"
 local unpack = unpack or table.unpack
 
@@ -64,6 +71,7 @@ local host
 local installed = false
 local reportedError = false
 local detailsWrapped = false
+local filterWrapped = false
 local inDetails = false
 
 -- Forever can hide Group Finder values while chat messaging is locked down
@@ -365,6 +373,209 @@ local function WrapNotes()
 end
 
 ---------------------------------------------------------------------------
+-- Location filter: only show listings near the dungeon
+---------------------------------------------------------------------------
+
+-- One setting for both lists, saved per character in
+-- LFG_PlayerLocationsCharDB.locationFilter. Each level keeps everything closer.
+local FILTER_KEY = "lfgPlayerLocationsFilter"
+local FILTER_TITLE = "Location filter"
+local FILTER_SIZE = 20
+local FILTER_GAP = 6       -- space between the filter button and the heading
+local FILTER_CHOICES = {
+    { label = "All locations" },
+    { value = "nearby", label = "Up to 3 zones away", short = "Within 3 zones",
+        where = "in the dungeon's zone or up to 3 zones away", proximity = { status = "nearby" } },
+    { value = "zone", label = "Same zone as dungeon", short = "Same zone only",
+        where = "in the dungeon's zone", proximity = { status = "near" } },
+    { value = "dungeon", label = "In dungeon or at entrance", short = "At dungeon only",
+        where = "in the dungeon or at its entrance", proximity = { status = "near", atDungeon = true } },
+}
+local FILTER_OFF_DOT = { status = "unknown" }
+local FILTER_LOOK = {   -- the host's filter button colours: selected / not selected
+    on = { border = { 0.96, 0.73, 0.37 }, fill = { 0.52, 0.36, 0.195 } },
+    off = { border = { 0.54, 0.42, 0.29 }, fill = { 0.19, 0.155, 0.125 } },
+}
+local filterControls = {}
+local panelBody, panelHooked, countApplying = nil, false, false
+local SetFilter  -- defined below; HookPanel's "Clear filters" hook needs it
+
+local function FilterChoice(value)
+    for _, choice in ipairs(FILTER_CHOICES) do
+        if value ~= nil and choice.value == value then return choice end
+    end
+    return FILTER_CHOICES[1]
+end
+
+local function GetFilter()
+    local db = Readable(LFG_PlayerLocationsCharDB, "table")
+    return FilterChoice(db and Readable(db.locationFilter, "string")).value
+end
+
+-- Is the player (or group leader) close enough to the listed dungeon?
+-- Unknown distances never pass an active filter.
+local function NearEnough(listing, filter)
+    local entry = Readable(listing, "table")
+    local area = entry and GetArea(entry)
+    local proximity = area and GetProximity(entry, area)
+    if not proximity then return false end
+    local status = Readable(proximity.status, "string")
+    if filter == "dungeon" then
+        return status == "near" and Readable(proximity.atDungeon, "boolean") == true
+    elseif filter == "zone" then
+        return status == "near"
+    end
+    return status == "near" or status == "nearby"
+end
+
+local function UpdateFilterButtons()
+    local choice = FilterChoice(GetFilter())
+    local look = choice.value and FILTER_LOOK.on or FILTER_LOOK.off
+    for _, control in pairs(filterControls) do
+        control.border:SetColorTexture(look.border[1], look.border[2], look.border[3], 1)
+        control.fill:SetColorTexture(look.fill[1], look.fill[2], look.fill[3], 1)
+        SetDot(control.icon, choice.proximity or FILTER_OFF_DOT)
+        control.icon:SetAlpha(choice.value and 1 or 0.6)
+    end
+end
+
+-- The host's footer shows "12 listings"; add the active filter to it, and let
+-- "Clear filters" reset it too. Both are built right after the list panes.
+local function HookPanel()
+    if panelHooked or not panelBody then return end
+    local frame = type(panelBody.GetParent) == "function" and panelBody:GetParent()
+    local count = type(frame) == "table" and frame.resultCount
+    if type(count) ~= "table" or type(count.SetText) ~= "function" then return end
+    panelHooked = true
+    hooksecurefunc(count, "SetText", function(self, text)
+        if countApplying then return end
+        local suffix = FilterChoice(GetFilter()).short
+        text = Readable(text, "string")
+        if not suffix or not text or text == "" then return end
+        countApplying = true
+        pcall(self.SetText, self, text .. " · " .. suffix)
+        countApplying = false
+    end)
+    local clear = frame.clearFiltersButton
+    if type(clear) == "table" and type(clear.HookScript) == "function" then
+        clear:HookScript("OnClick", function()
+            if GetFilter() then SetFilter(nil) end
+        end)
+    end
+end
+
+SetFilter = function(value)
+    if type(LFG_PlayerLocationsCharDB) ~= "table" then LFG_PlayerLocationsCharDB = {} end
+    LFG_PlayerLocationsCharDB.locationFilter = value
+    UpdateFilterButtons()
+    pcall(HookPanel)
+    if type(host.OnOptionsChanged) == "function" then
+        local ok, err = pcall(host.OnOptionsChanged, FILTER_KEY)
+        if not ok then ReportError(err) end
+    end
+end
+
+local function ChoiceText(choice)
+    local text = choice.label
+    if choice.proximity and type(host.ActivityProximityMarkup) == "function" then
+        local ok, markup = pcall(host.ActivityProximityMarkup, choice.proximity)
+        if ok and type(markup) == "string" then text = markup .. "  " .. text end
+    end
+    return text
+end
+
+local function OpenFilterMenu(owner)
+    if not (MenuUtil and type(MenuUtil.CreateContextMenu) == "function") then
+        -- No menu API: step through the choices instead.
+        local current = GetFilter()
+        for index, choice in ipairs(FILTER_CHOICES) do
+            if choice.value == current then
+                SetFilter((FILTER_CHOICES[index + 1] or FILTER_CHOICES[1]).value)
+                return
+            end
+        end
+        return
+    end
+    MenuUtil.CreateContextMenu(owner, function(_, root)
+        root:CreateTitle(FILTER_TITLE)
+        for index, choice in ipairs(FILTER_CHOICES) do
+            root:CreateRadio(ChoiceText(choice),
+                function() return GetFilter() == choice.value end,
+                function() SetFilter(choice.value) end, index)
+        end
+    end)
+end
+
+local function ShowFilterTooltip(owner)
+    local choice = FilterChoice(GetFilter())
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetText(FILTER_TITLE)
+    if choice.value then
+        GameTooltip:AddLine("Showing only players and groups whose player or leader is "
+            .. choice.where .. ". Unknown locations are hidden.", 1, 1, 1, true)
+    else
+        GameTooltip:AddLine("Showing all locations.", 1, 1, 1, true)
+    end
+    GameTooltip:AddLine("Click to choose, right-click to show all. Applies to Groups and Solo Players.",
+        0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+end
+
+local function AddFilterButton(header, heading, kind)
+    local button = CreateFrame("Button", nil, header)
+    button:SetSize(FILTER_SIZE, FILTER_SIZE)
+    button:SetPoint("RIGHT", heading, "LEFT", -FILTER_GAP, 0)
+    if type(button.RegisterForClicks) == "function" then button:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+    local border = button:CreateTexture(nil, "BACKGROUND")
+    border:SetAllPoints()
+    local fill = button:CreateTexture(nil, "BACKGROUND", nil, 1)
+    fill:SetPoint("TOPLEFT", 1, -1)
+    fill:SetPoint("BOTTOMRIGHT", -1, 1)
+    local hover = button:CreateTexture(nil, "HIGHLIGHT")
+    hover:SetAllPoints()
+    hover:SetColorTexture(1, 0.79, 0.51, 0.28)
+    local icon = button:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("CENTER")
+
+    button:SetScript("OnClick", function(self, mouseButton)
+        GameTooltip:Hide()
+        if mouseButton == "RightButton" then
+            if GetFilter() then SetFilter(nil) end
+        else
+            OpenFilterMenu(self)
+        end
+    end)
+    button:SetScript("OnEnter", ShowFilterTooltip)
+    button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    button.border, button.fill, button.icon = border, fill, icon
+    filterControls[kind] = { button = button, border = border, fill = fill, icon = icon }
+    UpdateFilterButtons()
+end
+
+-- Hooks the host's own listing filter. Runs for each loaded listing on every
+-- refresh, after the host's role, level, class and playstyle checks.
+local function WrapMatches()
+    local filters = Readable(host.Filters, "table")
+    local original = filters and filters.Matches
+    if type(original) ~= "function" then return end
+    filters.Matches = function(listing, ...)
+        local matches = original(listing, ...)
+        if not matches then return matches end
+        if not panelHooked then pcall(HookPanel) end
+        local filter = GetFilter()
+        if not filter then return matches end
+        local ok, near = pcall(NearEnough, listing, filter)
+        if not ok then
+            ReportError(near)
+            return matches
+        end
+        return near
+    end
+    filterWrapped = true
+end
+
+---------------------------------------------------------------------------
 -- "Location" heading: sort by distance
 ---------------------------------------------------------------------------
 
@@ -477,6 +688,12 @@ local function AddSortButton(header, hostButtons, kind)
 
     sortControls[kind] = { button = button, arrow = arrow, hostButtons = hostButtons }
     UpdateSortIndicator(kind)
+
+    -- The filter button sits left of the heading and moves with it.
+    if filterWrapped then
+        local added, err = pcall(AddFilterButton, header, button, kind)
+        if not added then ReportError(err) end
+    end
 end
 
 -- The Browse panes are built once, at login. Catch the group and player panes
@@ -498,6 +715,12 @@ local function WrapListingPanes()
                 if not added then ReportError(err) end
                 return buttons
             end
+            -- The footer (listing count, "Clear filters") is built right
+            -- after the panes, in the same frame.
+            panelBody = type(parent) == "table" and parent or panelBody
+            if filterWrapped and C_Timer and type(C_Timer.After) == "function" then
+                C_Timer.After(0, function() pcall(HookPanel) end)
+            end
         end
         return original(parent, options)
     end
@@ -513,12 +736,25 @@ local function Install()
     if not host or type(host.CreateRoleBadge) ~= "function" then return false end
     installed = true
     hooksecurefunc(host, "CreateRoleBadge", OnRoleBadge)
+    WrapMatches()  -- before the panes, so they only get a filter button when it works
     WrapListingPanes()
     WrapDetails()
     -- Without the details guard a blank note would show up as an empty note
     -- card there, so the extra line is only used when the guard is in place.
     if detailsWrapped then WrapNotes() end
     return true
+end
+
+-- The saved filter arrives after this file has run (ADDON_LOADED for this
+-- addon); redraw the filter buttons in case they already exist.
+do
+    local saved = CreateFrame("Frame")
+    saved:RegisterEvent("ADDON_LOADED")
+    saved:SetScript("OnEvent", function(self, _, name)
+        if name ~= ADDON_NAME then return end
+        self:UnregisterAllEvents()
+        if host then pcall(UpdateFilterButtons) end
+    end)
 end
 
 -- Normally the host loads first (OptionalDeps). If not, hook as soon as it has

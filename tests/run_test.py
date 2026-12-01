@@ -64,6 +64,7 @@ function Texture:SetVertexColor(r, g, b) self.color = { r, g, b } end
 function Texture:SetAllPoints() end
 function Texture:SetTexCoord(a, b, c, d) self.coord = { a, b, c, d } end
 function Texture:SetColorTexture(r, g, b, a) self.colorTexture = { r, g, b, a } end
+function Texture:SetAlpha(a) self.alpha = a end
 
 local Frame = setmetatable({}, { __index = Region })
 function Frame:CreateFontString() local f = new(FontString); f.parent = self; f.shown = true; return f end
@@ -78,7 +79,8 @@ function Frame:HookScript(k, fn)
 end
 function Frame:GetChildren() return table.unpack(self.children or {}) end
 function Frame:EnableMouse() end
-function Frame:Click() if self.scripts and self.scripts.OnClick then self.scripts.OnClick(self, "LeftButton") end end
+function Frame:RegisterForClicks(...) self.clicks = { ... } end
+function Frame:Click(button) if self.scripts and self.scripts.OnClick then self.scripts.OnClick(self, button or "LeftButton") end end
 
 allFrames = {}
 function CreateFrame(kind, name, parent)
@@ -100,11 +102,25 @@ local function color(r, g, b) return { GetRGB = function() return r, g, b end } 
 NORMAL_FONT_COLOR, HIGHLIGHT_FONT_COLOR = color(1, 0.82, 0), color(1, 1, 1)
 GameFontHighlightSmall, GameFontNormal = { name = "GameFontHighlightSmall" }, { name = "GameFontNormal" }
 LFGEnhancedHeadingFont = { name = "LFGEnhancedHeadingFont" }
-GameTooltip = { SetOwner = function() end, SetText = function(self, t) self.title = t end,
-  AddLine = function(self, t) self.line = t end, Show = function(self) self.shown = true end, Hide = function(self) self.shown = false end }
+GameTooltip = { SetOwner = function() end, SetText = function(self, t) self.title = t; self.lines = {} end,
+  AddLine = function(self, t) self.line = t; table.insert(self.lines, t) end, Show = function(self) self.shown = true end, Hide = function(self) self.shown = false end }
+timers = {}
+C_Timer = { After = function(_, fn) table.insert(timers, fn) end }
+function RunTimers() local list = timers; timers = {}; for _, fn in ipairs(list) do fn() end end
+-- Blizzard_Menu: MenuUtil.CreateContextMenu(owner, generator(owner, rootDescription))
+MenuUtil = { CreateContextMenu = function(owner, generator)
+  local root = { radios = {} }
+  function root:CreateTitle(t) self.title = t end
+  function root:CreateRadio(text, isSelected, setSelected, data)
+    table.insert(self.radios, { text = text, isSelected = function() return isSelected(data) end, select = function() setSelected(data) end })
+  end
+  generator(owner, root)
+  LastMenu = root
+  return root
+end }
 
 ---------------------------------------------------------------- host mock
--- Mirrors the parts of LFG - How It Should Be 1.9.0 the addon touches.
+-- Mirrors the parts of LFG - How It Should Be 1.9.0-1.9.2 the addon touches.
 function MakeHost(opts)
   opts = opts or {}
   LFGEnhanced = {}
@@ -115,6 +131,11 @@ function MakeHost(opts)
     local text = entry.comment
     if type(text) == "string" and text:find("%S") then return text end
   end
+  if not opts.noMatches then
+    function addon.Filters.Matches(listing, settings, prepared)  -- Filters.lua (roles, level, class, playstyle)
+      return listing ~= nil and not listing.blocked
+    end
+  end
   function addon.CreateRoleBadge(parent, size) return CreateFrame("Frame", nil, parent) end
   addon.ActivityProximity = {}
   addon.ProximityMode = "ok"
@@ -123,6 +144,9 @@ function MakeHost(opts)
     local zones = { ["Light's Hope Chapel"] = "Eastern Plaguelands" }
     if area == "Stratholme" then return { status = "near", atDungeon = true, parentZoneName = "Stratholme" } end
     if area == "Orgrimmar" then return { status = "otherContinent" } end
+    if area == "Tirisfal Glades" then return { status = "near", zoneSteps = 0 } end
+    if area == "Stranglethorn Vale" then return { status = "far", zoneSteps = 6 } end
+    if area == "Moonglade" then return { status = "unknown" } end
     return { status = "nearby", parentZoneName = zones[area] }
   end
   function addon.SetActivityProximityIcon(texture, proximity)
@@ -130,6 +154,9 @@ function MakeHost(opts)
     if not proximity then return 0 end
     if proximity.atDungeon then texture:SetSize(14, 14); texture:SetTexture("portal") else texture:SetSize(8, 8); texture:SetAtlas("CircleMask") end
     return texture:GetWidth() + 5
+  end
+  function addon.ActivityProximityMarkup(proximity)          -- Details.lua
+    return proximity.atDungeon and "|Tportal:14:14|t" or ("|A:CircleMask:8:8|a<" .. proximity.status .. ">")
   end
   addon.refreshes = 0
   addon.OnOptionsChanged = function(key) addon.refreshes = addon.refreshes + 1; addon.lastKey = key end
@@ -406,3 +433,165 @@ print("LastError=" .. tostring(LFG_PlayerLocations_LastError))
 print("ALL TESTS PASSED")
 '''
 lua.execute(SORT)
+
+FILTER = r'''
+-- Location filter ------------------------------------------------------------
+LFGEnhanced = nil
+allFrames = {}
+LFG_PlayerLocations_LastError = nil
+LFG_PlayerLocationsCharDB = nil
+MakeHost()
+Load()
+FireEvent("ADDON_LOADED", "LFG_PlayerLocations")   -- no saved data yet
+-- Browse.lua: panel -> body -> panes, then the footer (count, Clear filters)
+local panel = CreateFrame("Frame")
+local body = CreateFrame("Frame", nil, panel)
+local groups = LFGEnhanced.CreateListingPane(body, { groupRoles = function() end, createSortButtons = LFGEnhanced.HostSortButtons("group") })
+local players = LFGEnhanced.CreateListingPane(body, { createSortButtons = LFGEnhanced.HostSortButtons("player") })
+local whispers = LFGEnhanced.CreateListingPane(CreateFrame("Frame"), { classLabel = function() end, groupRoles = function() end, createSortButtons = LFGEnhanced.HostSortButtons("whispers") })
+panel.resultCount = panel:CreateFontString()
+local hostCleared = 0
+panel.clearFiltersButton = CreateFrame("Button", nil, panel)
+panel.clearFiltersButton:SetScript("OnClick", function() hostCleared = hostCleared + 1 end)
+RunTimers()
+
+-- our header children: the Location heading and the filter button (anchored RIGHT)
+local function parts(pane)
+  local sortBtn, filterBtn
+  for _, c in ipairs(pane.header.children or {}) do
+    local isHost = false
+    for _, b in pairs(pane.sortButtons) do if b == c then isHost = true end end
+    if not isHost then
+      if c.points and c.points[1] and c.points[1][1] == "RIGHT" then filterBtn = c else sortBtn = sortBtn or c end
+    end
+  end
+  return sortBtn, filterBtn
+end
+local gSort, gFilter = parts(groups)
+local pSort, pFilter = parts(players)
+assert(gSort and gFilter and pSort and pFilter, "both lists get a filter button")
+assert(select(2, parts(whispers)) == nil, "no filter button on the whisper list")
+local p, rel, rp, x = gFilter:GetPoint(1)
+assert(p == "RIGHT" and rel == gSort and rp == "LEFT" and x == -6, "filter button sits left of the Location heading")
+assert(gFilter.width == 20 and gFilter.clicks[2] == "RightButtonUp")
+local OFF_BORDER, ON_BORDER = 0.54, 0.96
+assert(gFilter.border.colorTexture[1] == OFF_BORDER and gFilter.icon.alpha == 0.6 and gFilter.icon.atlas == "CircleMask")
+
+local Matches = LFGEnhanced.Filters.Matches
+local L = {
+  at      = { areaName = "Stratholme", activity = "Stratholme" },
+  zone    = { areaName = "Tirisfal Glades", activity = "Scarlet Monastery" },
+  nearby  = { areaName = "Tanaris", activity = "Zul'Farrak" },
+  far     = { areaName = "Stranglethorn Vale", activity = "Zul'Farrak" },
+  other   = { areaName = "Orgrimmar", activity = "Scholomance" },
+  unknown = { areaName = "Moonglade", activity = "Quests" },
+  noarea  = { activity = "X" },
+  group   = { isGroup = true, leader = { areaName = "Tirisfal Glades" }, activity = "SM" },
+  blocked = { areaName = "Stratholme", activity = "Stratholme", blocked = true },
+}
+local function visible()
+  local out = {}
+  for _, k in ipairs({ "at", "zone", "nearby", "far", "other", "unknown", "noarea", "group", "blocked" }) do
+    if Matches(L[k], {}, {}) then table.insert(out, k) end
+  end
+  return table.concat(out, ",")
+end
+
+-- off: host result only; footer unchanged
+assert(visible() == "at,zone,nearby,far,other,unknown,noarea,group", visible())
+panel.resultCount:SetText("9 listings")
+assert(panel.resultCount.text == "9 listings")
+
+-- the menu: title + 4 choices with the host's dot markup
+gFilter:Click("LeftButton")
+assert(LastMenu.title == "Location filter" and #LastMenu.radios == 4)
+assert(LastMenu.radios[1].text == "All locations" and LastMenu.radios[1].isSelected())
+assert(LastMenu.radios[2].text:find("<nearby>", 1, true) and LastMenu.radios[2].text:find("Up to 3 zones away", 1, true))
+assert(LastMenu.radios[3].text:find("<near>", 1, true) and LastMenu.radios[4].text:find("portal", 1, true))
+local before = LFGEnhanced.refreshes
+
+-- up to 3 zones
+LastMenu.radios[2].select()
+assert(LFG_PlayerLocationsCharDB.locationFilter == "nearby" and LFGEnhanced.lastKey == "lfgPlayerLocationsFilter" and LFGEnhanced.refreshes == before + 1)
+assert(visible() == "at,zone,nearby,group", visible())
+panel.resultCount:SetText("4 listings")
+assert(panel.resultCount.text == "4 listings · Within 3 zones", panel.resultCount.text)
+panel.resultCount:SetText("")
+assert(panel.resultCount.text == "", "no suffix on an empty count (status message shown instead)")
+gFilter:Click(); assert(LastMenu.radios[2].isSelected() and not LastMenu.radios[1].isSelected())
+for _, btn in ipairs({ gFilter, pFilter }) do
+  assert(btn.border.colorTexture[1] == ON_BORDER and btn.icon.alpha == 1 and btn.icon.atlas == "CircleMask")
+end
+
+-- same zone
+LastMenu.radios[3].select()
+assert(visible() == "at,zone,group", visible())
+panel.resultCount:SetText("3 listings")
+assert(panel.resultCount.text == "3 listings · Same zone only")
+
+-- at the dungeon (from the other list's button: one shared setting)
+pFilter:Click(); LastMenu.radios[4].select()
+assert(visible() == "at", visible())
+assert(gFilter.icon.file == "portal" and pFilter.icon.file == "portal")
+print("FILTER MENU TESTS PASSED")
+
+-- tooltip
+gFilter.scripts.OnEnter(gFilter)
+assert(GameTooltip.title == "Location filter" and GameTooltip.lines[1]:find("in the dungeon or at its entrance", 1, true))
+gFilter.scripts.OnLeave(gFilter); assert(not GameTooltip.shown)
+
+-- right-click: show all
+gFilter:Click("RightButton")
+assert(LFG_PlayerLocationsCharDB.locationFilter == nil and visible() == "at,zone,nearby,far,other,unknown,noarea,group")
+assert(gFilter.border.colorTexture[1] == OFF_BORDER)
+gFilter.scripts.OnEnter(gFilter); assert(GameTooltip.lines[1] == "Showing all locations.")
+
+-- "Clear filters" resets it too
+gFilter:Click(); LastMenu.radios[3].select()
+panel.clearFiltersButton:Click()
+assert(hostCleared == 1 and LFG_PlayerLocationsCharDB.locationFilter == nil)
+
+-- proximity provider broken: unknown distance, hidden while filtering
+gFilter:Click(); LastMenu.radios[2].select()
+LFGEnhanced.ProximityMode = "error"
+assert(visible() == "", visible())
+LFGEnhanced.ProximityMode = "ok"
+
+-- no menu API: clicking steps through the choices
+local menu = MenuUtil; MenuUtil = nil
+gFilter:Click(); assert(LFG_PlayerLocationsCharDB.locationFilter == "zone")
+gFilter:Click(); assert(LFG_PlayerLocationsCharDB.locationFilter == "dungeon")
+gFilter:Click(); assert(LFG_PlayerLocationsCharDB.locationFilter == nil)
+MenuUtil = menu
+assert(LFG_PlayerLocations_LastError == nil, tostring(LFG_PlayerLocations_LastError))
+print("FILTER TESTS PASSED")
+
+-- saved setting is restored after the file ran (and a bad value means "all")
+LFGEnhanced = nil
+allFrames = {}
+LFG_PlayerLocationsCharDB = nil
+MakeHost()
+Load()
+local g2 = LFGEnhanced.CreateListingPane(CreateFrame("Frame", nil, CreateFrame("Frame")), { groupRoles = function() end, createSortButtons = LFGEnhanced.HostSortButtons("group") })
+local _, f2 = parts(g2)
+assert(f2.border.colorTexture[1] == OFF_BORDER)
+LFG_PlayerLocationsCharDB = { locationFilter = "zone" }
+FireEvent("ADDON_LOADED", "LFG_PlayerLocations")
+assert(f2.border.colorTexture[1] == ON_BORDER, "button redrawn when the saved setting arrives")
+assert(LFGEnhanced.Filters.Matches({ areaName = "Tanaris", activity = "ZF" }) == false)
+assert(LFGEnhanced.Filters.Matches({ areaName = "Tirisfal Glades", activity = "SM" }) == true)
+LFG_PlayerLocationsCharDB.locationFilter = "bogus"
+assert(LFGEnhanced.Filters.Matches({ areaName = "Moonglade", activity = "Q" }) == true)
+
+-- host without Filters.Matches: no filter button, heading still there
+LFGEnhanced = nil
+allFrames = {}
+MakeHost({ noMatches = true })
+Load()
+local g3 = LFGEnhanced.CreateListingPane(CreateFrame("Frame"), { groupRoles = function() end, createSortButtons = LFGEnhanced.HostSortButtons("group") })
+local s3, f3 = parts(g3)
+assert(s3 and f3 == nil)
+print("LastError=" .. tostring(LFG_PlayerLocations_LastError))
+print("ALL FILTER TESTS PASSED")
+'''
+lua.execute(FILTER)
