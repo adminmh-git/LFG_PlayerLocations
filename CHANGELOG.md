@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.0
+
+- The "Location" heading sorts again. LFG - How It Should Be 1.9.10 and later ignore the sort key
+  this add-on used, so the list stayed in its default order although the arrow was shown. The
+  add-on now sorts the list itself: nearest first, farthest first, default order. Players and
+  groups with an unknown location stay at the bottom. Your earlier choice is taken over once per
+  character.
+- Clicking Level or Role now switches cleanly from Location to that sorting.
+- "Clear filters" now really resets the location filter, and the button also shows while only the
+  location filter is on.
+- Groups show the leader's location first, like LFG - How It Should Be 1.9.12.
+- If a future LFG - How It Should Be ships its own Location heading, this add-on leaves the
+  sorting to it and keeps only the filter button.
+- Tested against LFG - How It Should Be 1.9.12. `/reload` is enough after updating.
+
 ## 1.4.0
 
 - New location filter: a small button left of the "Location" heading shows only players and

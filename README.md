@@ -35,7 +35,7 @@ Scholomance +2
   - 3rd click: default order
 
   Unknown locations stay at the bottom. Your choice is remembered per character, like the
-  Level and Role sorting.
+  Level and Role sorting. Clicking Level or Role switches back to that sorting.
 - **Location filter** (the small button left of "Location"): shows only players and groups that
   are close to the dungeon and hides everyone else.
   - All locations (default)
@@ -46,7 +46,8 @@ Scholomance +2
   Players and groups with an unknown distance are hidden while the filter is on. One setting
   covers both lists and is remembered per character. While the filter is on, the button has a gold
   border and the listing count at the bottom says so (e.g. "12 listings · Same zone only").
-  Right-click the button or use "Clear filters" to show everyone again.
+  The host's "Clear filters" button also shows while the filter is on. Right-click the button or
+  use "Clear filters" to show everyone again.
 - **Groups** show their leader's location. The other members' locations are still only available
   through "Check Locations" in the details panel, which does a /who lookup.
 
@@ -56,7 +57,7 @@ server and makes no /who lookups.
 ## Requirements
 
 - World of Warcraft: Forever
-- **LFG - How It Should Be**, installed and enabled
+- **LFG - How It Should Be**, installed and enabled (tested with 1.9.12)
 
 ## Install
 
@@ -78,8 +79,15 @@ The add-on does not change any file of LFG - How It Should Be. Everything is hoo
   panel (`drawer:UpdateListing`) always sees the real note.
 - **Rows:** `LFGEnhanced.CreateRoleBadge` catches new rows. Zone and distance come from the host's
   `ActivityProximity:Get` and `SetActivityProximityIcon`.
-- **Heading:** added through `LFGEnhanced.CreateListingPane` → `createSortButtons`. The sorting
-  itself is the host's own, otherwise unused `"distance"` sort key.
+- **Heading:** added through `LFGEnhanced.CreateListingPane` → `createSortButtons`. The host sorts
+  and filters its list as usual. This add-on wraps the list pane's `SetListings` and re-orders that
+  list by distance right before the host draws it. (Host versions up to 1.9.8 had a usable
+  `"distance"` sort key, which 1.4.0 used; 1.9.10 and later ignore it while their own Location
+  column is switched off. If a host version turns that column on, this add-on leaves the sorting to
+  the host and only adds the filter button.)
+- **Filter:** wraps the host's `Filters.Matches`. Its "Clear filters" button uses
+  `Filters.ClearHiddenListings` and `Filters.HasHiddenListings`, which this add-on extends to
+  include the location filter.
 
 Updates of the host therefore do not remove it. If a future host version renames those internals,
 the add-on stays out of the way, with at most one chat note. The hover tooltip keeps working.

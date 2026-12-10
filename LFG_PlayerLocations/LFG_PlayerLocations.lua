@@ -18,10 +18,12 @@
 --   ● Tanaris              | [note] LF healer, fast run
 --
 -- A "Location" column heading sorts by distance to the dungeon: nearest
--- first, farthest first, default order (same cycle as Level/Role). The
--- sorting itself is the host's own, unused "distance" sort; this addon only
--- adds the heading and stores the choice in the host's per-character sort
--- settings, so it is remembered.
+-- first, farthest first, default order (same cycle as Level/Role). This addon
+-- re-orders the host's list itself, right before the host draws it, and
+-- remembers the choice per character. (Hosts up to 1.9.8 had a usable
+-- "distance" sort key; 1.9.10+ ignore it while their own Location column is
+-- switched off. If a host version ships that column, this addon leaves the
+-- sorting to the host.)
 --
 -- A small filter button left of that heading hides listings that are too far
 -- from the dungeon: show all, up to 3 zones away, same zone, or at the dungeon.
@@ -35,7 +37,11 @@
 --   the host's note icon again. The details panel always sees the real note.
 -- * Rows: LFGEnhanced.CreateRoleBadge catches new rows.
 -- * Heading: LFGEnhanced.CreateListingPane -> options.createSortButtons.
+-- * Sorting: the pane's SetListings (the host's list, already filtered and
+--   sorted) is re-ordered in place before the host draws it.
 -- * Filter: LFGEnhanced.Filters.Matches, the host's own listing filter.
+-- * "Clear filters": Filters.ClearHiddenListings / HasHiddenListings, which
+--   only the host's Clear filters button uses.
 -- If a future host version renames these, the addon stays out of the way (one
 -- chat note at most); the host's hover tooltip keeps working either way.
 --
@@ -99,10 +105,12 @@ local function ReportError(err)
         .. "). \"LFG - How It Should Be\" may have changed; its hover tooltip still works.")
 end
 
+-- The player's area, or for a group its leader's (leader first, like the
+-- host's own distance code since 1.9.12).
 local function GetArea(entry)
     if Readable(entry.isDelisted, "boolean") == true then return nil end
     local leader = Readable(entry.leader, "table")
-    return Text(entry.areaName) or (leader and Text(leader.areaName)) or nil
+    return (leader and Text(leader.areaName)) or Text(entry.areaName) or nil
 end
 
 local function GetProximity(entry, area)
@@ -397,8 +405,12 @@ local FILTER_LOOK = {   -- the host's filter button colours: selected / not sele
     off = { border = { 0.54, 0.42, 0.29 }, fill = { 0.19, 0.155, 0.125 } },
 }
 local filterControls = {}
-local panelBody, panelHooked, countApplying = nil, false, false
-local SetFilter  -- defined below; HookPanel's "Clear filters" hook needs it
+local panelBody, hostPanel, panelHooked, countApplying = nil, nil, false, false
+
+local function CharDB()
+    if type(LFG_PlayerLocationsCharDB) ~= "table" then LFG_PlayerLocationsCharDB = {} end
+    return LFG_PlayerLocationsCharDB
+end
 
 local function FilterChoice(value)
     for _, choice in ipairs(FILTER_CHOICES) do
@@ -439,14 +451,15 @@ local function UpdateFilterButtons()
     end
 end
 
--- The host's footer shows "12 listings"; add the active filter to it, and let
--- "Clear filters" reset it too. Both are built right after the list panes.
+-- The host's footer shows "12 listings"; add the active filter to it. It is
+-- built right after the list panes, in the panes' parent frame (the panel).
 local function HookPanel()
     if panelHooked or not panelBody then return end
     local frame = type(panelBody.GetParent) == "function" and panelBody:GetParent()
     local count = type(frame) == "table" and frame.resultCount
     if type(count) ~= "table" or type(count.SetText) ~= "function" then return end
     panelHooked = true
+    hostPanel = frame
     hooksecurefunc(count, "SetText", function(self, text)
         if countApplying then return end
         local suffix = FilterChoice(GetFilter()).short
@@ -456,22 +469,48 @@ local function HookPanel()
         pcall(self.SetText, self, text .. " · " .. suffix)
         countApplying = false
     end)
-    local clear = frame.clearFiltersButton
-    if type(clear) == "table" and type(clear.HookScript) == "function" then
-        clear:HookScript("OnClick", function()
-            if GetFilter() then SetFilter(nil) end
-        end)
-    end
 end
 
-SetFilter = function(value)
-    if type(LFG_PlayerLocationsCharDB) ~= "table" then LFG_PlayerLocationsCharDB = {} end
-    LFG_PlayerLocationsCharDB.locationFilter = value
+-- quiet = the caller refreshes the lists itself (the host's Clear filters).
+local function SetFilter(value, quiet)
+    CharDB().locationFilter = value
     UpdateFilterButtons()
     pcall(HookPanel)
+    -- Show or hide the host's "Clear filters" button (it asks HasHiddenListings).
+    if hostPanel and type(hostPanel.UpdateClearFilters) == "function" then
+        pcall(hostPanel.UpdateClearFilters)
+    end
+    if quiet then return end
     if type(host.OnOptionsChanged) == "function" then
         local ok, err = pcall(host.OnOptionsChanged, FILTER_KEY)
         if not ok then ReportError(err) end
+    end
+end
+
+-- The host's "Clear filters" button resets its own filters, then calls
+-- Filters.ClearHiddenListings and refreshes the lists; whether the button is
+-- shown comes from Filters.HasHiddenListings. Both are used only there
+-- (host 1.9.7+), so they carry the location filter too.
+local function WrapClearFilters()
+    local filters = Readable(host.Filters, "table")
+    if not filters then return end
+    local clear = filters.ClearHiddenListings
+    if type(clear) == "function" then
+        filters.ClearHiddenListings = function(...)
+            local result = clear(...)
+            if GetFilter() then
+                local ok, err = pcall(SetFilter, nil, true)
+                if not ok then ReportError(err) end
+            end
+            return result
+        end
+    end
+    local has = filters.HasHiddenListings
+    if type(has) == "function" then
+        filters.HasHiddenListings = function(...)
+            if has(...) then return true end
+            return GetFilter() ~= nil
+        end
     end
 end
 
@@ -579,54 +618,142 @@ end
 -- "Location" heading: sort by distance
 ---------------------------------------------------------------------------
 
-local SORT_KEY = "distance"
+-- The choice lives in LFG_PlayerLocationsCharDB.sort[kind] = "near" | "far"
+-- (nil = the host's order). The host sorts and filters its list as usual;
+-- the pane's SetListings is wrapped and re-orders that list in place by
+-- distance before the host draws it. Ties keep the host's order.
+
+local SORT_NEAR, SORT_FAR = "near", "far"
+local HOST_SORT_KEY = "distance"   -- the host's own (since 1.9.10 switched-off) key
 local SORT_LABEL = "Location"
 local SORT_HINT = "Sort by how far the player or group leader is from the dungeon: "
     .. "nearest first, then farthest first, then default order. Unknown locations stay at the bottom."
 local SORT_ARROW = "Interface\\AddOns\\" .. HOST_NAME .. "\\SortDirection.tga"
 local sortControls = {}
+local sortPanes = {}
+local savedLoaded = false   -- our saved variables have arrived (ADDON_LOADED)
 
 local function GetSort(kind)
+    local db = Readable(LFG_PlayerLocationsCharDB, "table")
+    local sorts = db and Readable(db.sort, "table")
+    local mode = sorts and Readable(sorts[kind], "string")
+    if mode == SORT_NEAR or mode == SORT_FAR then return mode end
+    return nil
+end
+
+local function StoreSort(kind, mode)
+    local db = CharDB()
+    if type(db.sort) ~= "table" then db.sort = {} end
+    db.sort[kind] = mode
+end
+
+-- The host's per-character sort for a list kind: { column, descending }.
+local function HostSort(kind)
     local db = Readable(LFGEnhancedCharacterDB, "table")
     local sorts = db and Readable(db.listingSort, "table")
     return sorts and Readable(sorts[kind], "table")
 end
 
-local function HideHostArrows(hostButtons)
-    for _, hostButton in pairs(hostButtons) do
-        if type(hostButton) == "table" and type(hostButton.GetChildren) == "function" then
-            for _, child in ipairs({ hostButton:GetChildren() }) do
-                if type(child.SetDescending) == "function" then child:Hide() end
-            end
-        end
+-- Up to 1.4.0 the choice was stored as the host's "distance" sort, where
+-- descending meant nearest first. Hosts 1.9.10+ ignore that key, so move it
+-- over once per character and list, and give the host back its default order.
+local function MigrateSort(kind)
+    if not savedLoaded then return end
+    local db = CharDB()
+    if type(db.sortMigrated) ~= "table" then db.sortMigrated = {} end
+    if db.sortMigrated[kind] then return end
+    local sort = HostSort(kind)
+    if not sort then return end   -- host settings not there yet: next time
+    if sort.column == HOST_SORT_KEY then
+        if not GetSort(kind) then StoreSort(kind, sort.descending == true and SORT_NEAR or SORT_FAR) end
+        sort.column, sort.descending = nil, nil
     end
+    db.sortMigrated[kind] = true
+end
+
+-- Sort key, like the host's own distance sort: in the dungeon or at its
+-- entrance first, then by zones away, another continent after that.
+-- nil = unknown; those always stay at the bottom.
+local function DistanceKey(entry)
+    entry = Readable(entry, "table")
+    local area = entry and GetArea(entry)
+    local proximity = area and GetProximity(entry, area)
+    if not proximity then return nil end
+    local status = Readable(proximity.status, "string")
+    if status == "otherContinent" then return math.huge end
+    if status == "near" and Readable(proximity.atDungeon, "boolean") == true then return -1 end
+    local steps = Readable(proximity.zoneSteps, "number")
+    if (status == "near" or status == "nearby" or status == "far")
+        and steps and steps >= 0 and steps < math.huge then
+        return steps
+    end
+    if status == "near" then return 0 end
+    return nil
+end
+
+local function SortByDistance(list, farFirst)
+    local keys, positions = {}, {}
+    for index, entry in ipairs(list) do
+        positions[entry] = positions[entry] or index
+        local ok, key = pcall(DistanceKey, entry)
+        if ok then keys[entry] = key end
+    end
+    table.sort(list, function(left, right)
+        local leftKey, rightKey = keys[left], keys[right]
+        if leftKey ~= rightKey then
+            if leftKey == nil then return false end
+            if rightKey == nil then return true end
+            if farFirst then return leftKey > rightKey end
+            return leftKey < rightKey
+        end
+        return (positions[left] or 0) < (positions[right] or 0)
+    end)
+end
+
+-- The host calls pane:SetListings(list, ...) with the filtered, sorted list.
+local function WrapSetListings(pane, kind)
+    local original = type(pane) == "table" and pane.SetListings
+    if type(original) ~= "function" then return end
+    sortPanes[kind] = pane
+    pane.SetListings = function(self, list, ...)
+        local mode = GetSort(kind)
+        if mode and type(list) == "table" and #list > 1 then
+            local ok, err = pcall(SortByDistance, list, mode == SORT_FAR)
+            if not ok then ReportError(err) end
+        end
+        return original(self, list, ...)
+    end
+end
+
+-- The host skips drawing a list whose entries did not change. After a sort
+-- change only the order does, so make it draw the list again.
+local function ForgetPresented(kind)
+    local pane = sortPanes[kind]
+    if type(pane) == "table" then pane.browsePresentedListings = nil end
 end
 
 local function UpdateSortIndicator(kind)
     local control = sortControls[kind]
     if not control then return end
-    local sort = GetSort(kind)
-    local active = sort ~= nil and sort.column == SORT_KEY
-    control.arrow:SetShown(active)
-    if not active then return end
-    -- The host's "descending" for distance means descending closeness, i.e.
-    -- nearest first; draw that as the normal (ascending) arrow.
-    local flip = sort.descending ~= true
+    local mode = GetSort(kind)
+    control.arrow:SetShown(mode ~= nil)
+    if not mode then return end
+    -- Nearest first is the normal arrow, farthest first the flipped one.
+    local flip = mode == SORT_FAR
     control.arrow.art:SetTexCoord(0, 1, flip and 1 or 0, flip and 0 or 1)
-    HideHostArrows(control.hostButtons)
 end
 
 local function OnSortClick(kind)
-    local sort = GetSort(kind)
-    if not sort then return end
-    if sort.column ~= SORT_KEY then
-        sort.column, sort.descending = SORT_KEY, true
-    elseif sort.descending then
-        sort.descending = false
-    else
-        sort.column, sort.descending = nil, nil
+    local mode = GetSort(kind)
+    local nextMode = (mode == nil and SORT_NEAR) or (mode == SORT_NEAR and SORT_FAR) or nil
+    StoreSort(kind, nextMode)
+    if nextMode then
+        -- Sort on top of the host's default order, not on top of Level/Role.
+        local sort = HostSort(kind)
+        if sort then sort.column, sort.descending = nil, nil end
     end
     UpdateSortIndicator(kind)
+    ForgetPresented(kind)
     if type(host.OnOptionsChanged) == "function" then
         local ok, err = pcall(host.OnOptionsChanged, "lfgPlayerLocationsSort")
         if not ok then ReportError(err) end
@@ -679,14 +806,21 @@ local function AddSortButton(header, hostButtons, kind)
         local height = level:GetHeight()
         if type(height) == "number" and height > 0 then button:SetHeight(height) end
     end)
-    -- Clicking Level/Role switches away from distance: hide our arrow.
+    -- Clicking Level/Role sorts by that instead: drop ours first. PreClick runs
+    -- before the host's OnClick, which sorts and redraws the list.
     for _, hostButton in pairs(hostButtons) do
         if type(hostButton) == "table" and type(hostButton.HookScript) == "function" then
-            hostButton:HookScript("OnClick", function() UpdateSortIndicator(kind) end)
+            hostButton:HookScript("PreClick", function()
+                if not GetSort(kind) then return end
+                StoreSort(kind, nil)
+                UpdateSortIndicator(kind)
+                ForgetPresented(kind)
+            end)
         end
     end
 
-    sortControls[kind] = { button = button, arrow = arrow, hostButtons = hostButtons }
+    sortControls[kind] = { button = button, arrow = arrow }
+    MigrateSort(kind)
     UpdateSortIndicator(kind)
 
     -- The filter button sits left of the heading and moves with it.
@@ -697,7 +831,9 @@ local function AddSortButton(header, hostButtons, kind)
 end
 
 -- The Browse panes are built once, at login. Catch the group and player panes
--- (not the whisper list) and add the heading next to the host's own ones.
+-- (not the whisper list), add the heading next to the host's own ones and
+-- take over the distance sorting. A host with its own Location heading (sort
+-- button "distance") keeps its sorting; only the filter button is added.
 local function WrapListingPanes()
     local original = host.CreateListingPane
     if type(original) ~= "function" then return end
@@ -707,22 +843,38 @@ local function WrapListingPanes()
                 or type(options.createSortButtons) ~= "function" then return nil end
             return options.groupRoles and "group" or "player"
         end)
-        if ok and kind then
-            local createSortButtons = options.createSortButtons
-            options.createSortButtons = function(header)
-                local buttons = createSortButtons(header)
+        if not (ok and kind) then return original(parent, options) end
+
+        local native = false
+        local createSortButtons = options.createSortButtons
+        options.createSortButtons = function(header)
+            local buttons = createSortButtons(header)
+            local hostHeading = Readable(buttons, "table") and buttons[HOST_SORT_KEY]
+            if type(hostHeading) == "table" then
+                native = true
+                if filterWrapped then
+                    local added, err = pcall(AddFilterButton, header, hostHeading, kind)
+                    if not added then ReportError(err) end
+                end
+            else
                 local added, err = pcall(AddSortButton, header, buttons, kind)
                 if not added then ReportError(err) end
-                return buttons
             end
-            -- The footer (listing count, "Clear filters") is built right
-            -- after the panes, in the same frame.
-            panelBody = type(parent) == "table" and parent or panelBody
-            if filterWrapped and C_Timer and type(C_Timer.After) == "function" then
-                C_Timer.After(0, function() pcall(HookPanel) end)
-            end
+            return buttons
         end
-        return original(parent, options)
+        -- The footer (listing count, "Clear filters") is built right after
+        -- the panes, in the same frame.
+        panelBody = type(parent) == "table" and parent or panelBody
+        if filterWrapped and C_Timer and type(C_Timer.After) == "function" then
+            C_Timer.After(0, function() pcall(HookPanel) end)
+        end
+
+        local pane = original(parent, options)
+        if not native then
+            local wrapped, err = pcall(WrapSetListings, pane, kind)
+            if not wrapped then ReportError(err) end
+        end
+        return pane
     end
 end
 
@@ -737,6 +889,7 @@ local function Install()
     installed = true
     hooksecurefunc(host, "CreateRoleBadge", OnRoleBadge)
     WrapMatches()  -- before the panes, so they only get a filter button when it works
+    if filterWrapped then WrapClearFilters() end
     WrapListingPanes()
     WrapDetails()
     -- Without the details guard a blank note would show up as an empty note
@@ -745,15 +898,22 @@ local function Install()
     return true
 end
 
--- The saved filter arrives after this file has run (ADDON_LOADED for this
--- addon); redraw the filter buttons in case they already exist.
+-- The saved settings arrive after this file has run (ADDON_LOADED for this
+-- addon): redraw the buttons and move an old sort choice over.
 do
     local saved = CreateFrame("Frame")
     saved:RegisterEvent("ADDON_LOADED")
     saved:SetScript("OnEvent", function(self, _, name)
         if name ~= ADDON_NAME then return end
         self:UnregisterAllEvents()
-        if host then pcall(UpdateFilterButtons) end
+        savedLoaded = true
+        if not host then return end
+        pcall(UpdateFilterButtons)
+        for kind in pairs(sortControls) do
+            local ok, err = pcall(MigrateSort, kind)
+            if not ok then ReportError(err) end
+            pcall(UpdateSortIndicator, kind)
+        end
     end)
 end
 

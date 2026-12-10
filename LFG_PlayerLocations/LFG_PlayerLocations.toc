@@ -3,7 +3,7 @@
 ## Category: Group Finder
 ## Notes: Shows the zone each player (or group leader) is in, with the dungeon-distance dot, on an extra line under each "LFG - How It Should Be" Browse row, plus a Location heading to sort nearest first and a filter to show only players near the dungeon. Requires LFG - How It Should Be.
 ## Author: adminmh-git
-## Version: 1.4.0
+## Version: 1.5.0
 ## OptionalDeps: LFG - How It Should Be
 ## SavedVariablesPerCharacter: LFG_PlayerLocationsCharDB
 ## IconTexture: Interface\Icons\INV_Misc_Map_01
